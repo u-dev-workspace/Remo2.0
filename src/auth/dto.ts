@@ -1,36 +1,89 @@
-import { createZodDto } from 'nestjs-zod';
-import { z } from 'zod';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsEmail,
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MinLength,
+} from 'class-validator';
 
+/**
+ * DTO написаны на class-validator, потому что глобальный ValidationPipe
+ * проверяет только его. Прежние zod-схемы (createZodDto) не валидировались
+ * вовсе: ZodValidationPipe в проекте не подключён.
+ */
 
-export const RegisterSchema = z.object({
-    email: z.string().email(),
-    password: z.string().min(8),
-    role: z.enum(['CLIENT','CONTRACTOR']).default('CLIENT'),
-    name: z.string().min(2),
-    city: z.string().min(2),
-});
-export class RegisterDto extends createZodDto(RegisterSchema) {}
+/** Роли, доступные при самостоятельной регистрации. ADMIN и BUSINESS сюда не входят. */
+export const SELF_REGISTER_ROLES = ['CLIENT', 'CONTRACTOR'] as const;
+export type SelfRegisterRole = (typeof SELF_REGISTER_ROLES)[number];
 
-export const LoginSchema = z.object({
-    email: z.string().email(),
-    password: z.string().min(8),
-});
-export class LoginDto extends createZodDto(LoginSchema) {}
+export class RegisterDto {
+  @ApiProperty({ example: 'user@example.com' })
+  @IsEmail()
+  email: string;
 
-export const ValidateTokenSchema = z.object({
-    accessToken: z.string().min(10),
-});
-export class ValidateTokenDto extends createZodDto(ValidateTokenSchema) {}
+  // 6 символов: столько требует мобильное приложение (веб требует 8).
+  @ApiProperty({ minLength: 6 })
+  @IsString()
+  @MinLength(6)
+  password: string;
 
-export const RefreshTokenSchema = z.object({
-    refreshToken: z.string().min(10),
-});
-export class RefreshTokenDto extends createZodDto(RefreshTokenSchema) {}
+  @ApiPropertyOptional({ enum: SELF_REGISTER_ROLES, default: 'CLIENT' })
+  @IsOptional()
+  @IsIn(SELF_REGISTER_ROLES)
+  role?: SelfRegisterRole;
 
+  @ApiProperty({ minLength: 2 })
+  @IsString()
+  @MinLength(2)
+  name: string;
 
-export const NameSchema = z.object({
-        name: z.string(),
-    })
+  @ApiPropertyOptional({ description: 'ID города' })
+  @IsOptional()
+  @IsString()
+  cityId?: string;
 
+  @ApiPropertyOptional({ description: 'Прежнее имя поля cityId', deprecated: true })
+  @IsOptional()
+  @IsString()
+  city?: string;
+}
 
-export class NameDto extends createZodDto(NameSchema) {}
+export class LoginDto {
+  // Формат и длину здесь не ограничиваем: учётки, созданные до появления
+  // валидации, должны продолжать входить.
+  @ApiProperty({ example: 'user@example.com' })
+  @IsString()
+  @IsNotEmpty()
+  email: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  password: string;
+}
+
+export class ValidateTokenDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(10)
+  accessToken: string;
+}
+
+export class RefreshTokenDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(10)
+  refreshToken: string;
+}
+
+export class NameDto {
+  // Необязательное: фронты шлют сюда и { cityId } без имени, такой запрос
+  // должен проходить без изменений, как и раньше.
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  name?: string;
+}

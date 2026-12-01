@@ -26,6 +26,7 @@ import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { AddAttachmentDto } from './dto/add-attachment.dto';
 import { JwtGuard } from '../common/guards/jwt.guard';
+import { ProjectOwnerGuard } from '../common/guards/project-owner.guard';
 import { ProjectsListQueryDto } from './dto/projects-list.dto';
 import { IsEnum } from 'class-validator';
 import { ProjectStatus } from '@prisma/client';
@@ -68,7 +69,7 @@ export class ProjectsController {
   ) {
     return this.service.update(id, dto, req.user?.id);
   }
-  @UseGuards(JwtGuard)
+  @UseGuards(JwtGuard, ProjectOwnerGuard)
   @Delete(':projectId')
   @ApiOperation({ summary: 'Удалить проект' })
   @ApiOkResponse()
@@ -77,7 +78,7 @@ export class ProjectsController {
   }
 
   // -------- Upload (multipart) --------
-  @UseGuards(JwtGuard)
+  @UseGuards(JwtGuard, ProjectOwnerGuard)
   @Post(':projectId/attachments/upload')
   @ApiOperation({
     summary: 'Загрузить картинку как вложение (сохраняет файл на диск)',
@@ -106,7 +107,7 @@ export class ProjectsController {
   listAttachments(@Param('projectId') projectId: string) {
     return this.service.listAttachments(projectId);
   }
-  @UseGuards(JwtGuard)
+  @UseGuards(JwtGuard, ProjectOwnerGuard)
   @Patch(':projectId/cover/:attachmentId')
   setCover(
     @Param('projectId') projectId: string,
@@ -114,7 +115,7 @@ export class ProjectsController {
   ) {
     return this.service.setCover(projectId, attachmentId);
   }
-  @UseGuards(JwtGuard)
+  @UseGuards(JwtGuard, ProjectOwnerGuard)
   @Delete(':projectId/attachments/:attachmentId')
   deleteAttachment(
     @Param('projectId') projectId: string,
@@ -134,7 +135,7 @@ export class ProjectsController {
     const userId = req.user?.id ?? null;
     return this.service.listProjects({ ...query, userId }); // ← один аргумент
   }
-  @UseGuards(JwtGuard)
+  @UseGuards(JwtGuard, ProjectOwnerGuard)
   @Post(':projectId/files')
   @ApiOperation({ summary: 'Upload non-image file (document) to project' })
   @ApiConsumes('multipart/form-data')
@@ -163,7 +164,7 @@ export class ProjectsController {
   listProjectFiles(@Param('projectId') projectId: string) {
     return this.service.listFiles(projectId);
   }
-  @UseGuards(JwtGuard)
+  @UseGuards(JwtGuard, ProjectOwnerGuard)
   @Patch(':projectId/status')
   @ApiOperation({ summary: 'Смена статуса проекта' })
   async changeStatus(

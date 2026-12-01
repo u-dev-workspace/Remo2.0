@@ -59,14 +59,14 @@ export class UserController {
   @Post('me/avatar-url')
   @ApiBody({ type: SetAvatarUrlDto })
   async setMyAvatarUrl(@Body() body: SetAvatarUrlDto, @Req() req: any) {
-    return this.userService.setMyAvatarUrl(req.user.userId, body.avatarUrl);
+    return this.userService.setMyAvatarUrl(req.user.id, body.avatarUrl);
   }
 
   /** Очистить аватарку */
   @UseGuards(JwtGuard)
   @Delete('me/avatar')
   async clearMyAvatar(@Req() req: any) {
-    return this.userService.clearMyAvatar(req.user.userId);
+    return this.userService.clearMyAvatar(req.user.id);
   }
   @UseGuards(JwtGuard)
   @Patch('my/city/:cityId')

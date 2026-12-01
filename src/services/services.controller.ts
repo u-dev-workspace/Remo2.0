@@ -8,10 +8,11 @@ import {
   Put,
   Query, Req, UploadedFile,
   UseInterceptors,
+  UseGuards,
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
-import { ApiTags, ApiOkResponse, ApiQuery, ApiCreatedResponse, ApiBody, ApiConsumes } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiTags, ApiOkResponse, ApiQuery, ApiCreatedResponse, ApiBody, ApiConsumes } from '@nestjs/swagger';
 import { ServicesService } from './services.service';
 import { ListServicesQueryDto } from './dto/list-services';
 import { CreateServiceDto } from './dto/create-service.dto';
@@ -21,7 +22,12 @@ import { SetServiceIconDto } from './dto/set-service-icon.dto';
 import { PresignIconDto } from './dto/presign-icon.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { FastifyRequest } from 'fastify';
+import { UserRole } from '@prisma/client';
+import { JwtGuard } from '../common/guards/jwt.guard';
+import { RolesGuard } from '../common/guards/roles.guard';
+import { Roles } from '../common/decorators/roles.decorator';
 
+// Чтение справочника открыто всем. Изменение (обложка, иконка, категории) — только администратору.
 @ApiTags('Services')
 @Controller('api/v1/services')
 export class ServicesController {
@@ -52,6 +58,9 @@ export class ServicesController {
 
   // 🔹 Обновить флаг "на обложке"
   @Put(':id/cover')
+  @ApiBearerAuth('bearerAuth')
+  @UseGuards(JwtGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @ApiOkResponse({ description: 'Обновлённый флаг обложки услуги' })
   @ApiBody({
     description: 'Флаг, показывать ли услугу на обложке',
@@ -78,6 +87,9 @@ export class ServicesController {
 
   // 🔹 Сохранить iconUrl (после успешной загрузки на S3/MinIO)
   @Put(':id/icon')
+  @ApiBearerAuth('bearerAuth')
+  @UseGuards(JwtGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @ApiOkResponse({ description: 'Обновлённая иконка услуги' })
   @ApiBody({
     description:
@@ -105,6 +117,9 @@ export class ServicesController {
   // 🔹 Загрузка иконки услуги (логика как в ContractorAttachmentsService)
   // 🔹 Загрузка иконки услуги (логика как в ContractorAttachmentsService)
   @Post(':id/icon/presign')
+  @ApiBearerAuth('bearerAuth')
+  @UseGuards(JwtGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     description: 'Файл иконки',
@@ -144,6 +159,9 @@ export class ServicesController {
 
   // 🔹 Обновить категории услуги
   @Put(':id/categories')
+  @ApiBearerAuth('bearerAuth')
+  @UseGuards(JwtGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @ApiOkResponse({ description: 'Услуга с обновлённым списком категорий' })
   @ApiBody({
     description:

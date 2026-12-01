@@ -170,6 +170,9 @@ export class ReviewsController {
       throw new Error('Missing required fields');
     }
 
+    // Право на отзыв проверяем до загрузки файлов, чтобы не оставлять их в хранилище.
+    await this.reviewsService.assertCanReview(userId, dto.contractorId, dto.projectId);
+
     // 3) заливаем файлы в MinIO в папку "reviews"
     const uploaded: { key: string; mime: string }[] = [];
 

@@ -135,7 +135,8 @@ export class SearchService {
 
     const where: Prisma.ProjectWhereInput = {
       ...(cityId ? { cityId } : {}),
-      status: { notIn: ['DRAFT', 'ARCHIVED'] },
+      // черновики, архив и проекты в работе (исполнитель уже выбран) в поиск не попадают
+      status: { notIn: ['DRAFT', 'ARCHIVED', 'IN_PROGRESS'] },
     };
 
     const items = await this.prisma.project.findMany({

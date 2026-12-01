@@ -9,12 +9,15 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MetricsService } from '../common/metrics/metrics.service';
 import * as argon2 from 'argon2';
 import { JwtService } from '@nestjs/jwt';
-import { Prisma } from '@prisma/client';
+import { Prisma, UserRole } from '@prisma/client';
 import { PrismaCodes } from '../common/prisma-codes';
 
 type RegisterInput = {
     email: string; password: string;
-    role: 'CLIENT' | 'CONTRACTOR' | 'BUSINESS'; name: string; city: string;
+    role?: string; name: string;
+    cityId?: string;
+    /** прежнее имя поля cityId */
+    city?: string;
 };
 
 @Injectable()
@@ -26,8 +29,14 @@ export class AuthService {
     ) {}
 
     async register(data: RegisterInput) {
+        // Самостоятельно можно стать только клиентом или исполнителем.
+        // Роль не берём из запроса как есть: иначе можно зарегистрироваться как ADMIN.
+        const role: UserRole =
+            data.role === UserRole.CONTRACTOR ? UserRole.CONTRACTOR : UserRole.CLIENT;
+
         try {
             const hash = await argon2.hash(data.password);
+            const cityId = await this.resolveCityId(data.cityId ?? data.city);
 
             // Всё выполняем в одной транзакции, чтобы не было "битых" пользователей
             const result = await this.prisma.$transaction(async (tx) => {
@@ -35,14 +44,14 @@ export class AuthService {
                     data: {
                         email: data.email,
                         passwordHash: hash,
-                        role: data.role as any, // лучше сделать Enum
+                        role,
                         name: data.name,
-                        cityId: data.city,
+                        cityId,
                     },
                 });
 
                 // Если это исполнитель — создаём профиль Contractor
-                if (data.role === 'CONTRACTOR') {
+                if (role === UserRole.CONTRACTOR) {
                     await tx.contractor.create({
                         data: {
                             userId: user.id,
@@ -66,6 +75,16 @@ export class AuthService {
         }
     }
 
+
+    /** Возвращает id города, только если такой город существует. Иначе null. */
+    private async resolveCityId(cityId?: string | null): Promise<string | null> {
+        if (!cityId) return null;
+        const city = await this.prisma.city.findUnique({
+            where: { id: cityId },
+            select: { id: true },
+        });
+        return city?.id ?? null;
+    }
 
     async login(email: string, password: string) {
         const user = await this.prisma.user.findUnique({ where: { email } });
@@ -96,7 +115,7 @@ export class AuthService {
         return safe;
     }
 
-    async setName(id: string, name: string) {
+    async setName(id: string, name?: string) {
         const user = await this.prisma.user.update({
             where: { id },
             data:{
@@ -123,8 +142,11 @@ export class AuthService {
     }
 
     async getUnAuthProjectRec(){
+        // публичная подборка для главной: только проекты, открытые для откликов
         return await this.prisma.project.findMany({
-            take:4
+            where: { status: { in: ['OPEN', 'IN_TALK'] } },
+            orderBy: { createdAt: 'desc' },
+            take: 4,
         })
     }
     // private async issueTokens(userId: string, role: string) {

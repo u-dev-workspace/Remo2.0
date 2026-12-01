@@ -54,6 +54,8 @@ export class UserService {
       data: {
         avatarUrl:objectName,
       },
+      // без select наружу уходила вся строка User, включая passwordHash
+      select: { id: true, name: true, email: true, avatarUrl: true, role: true, cityId: true },
     });
     // публичный URL, с которым фронт уже умеет работать
     const publicUrl = await this.minio.getPublicUrl(objectName);

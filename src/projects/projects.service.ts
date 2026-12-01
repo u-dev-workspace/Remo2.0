@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -14,8 +15,10 @@ import fs, { promises as fsp, createWriteStream } from 'fs';
 import { pipeline } from 'stream';
 import { promisify } from 'util';
 import { ProjectsListQueryDto } from './dto/projects-list.dto';
-import { Prisma, ProjectStatus } from '@prisma/client';
+import { AssignmentStatus, Prisma, ProjectStatus } from '@prisma/client';
 import { MinioService } from '../minio/minio.service';
+import { PUBLIC_USER_SELECT } from '../common/selects';
+import { PrismaCodes } from '../common/prisma-codes';
 
 const pump = promisify(pipeline);
 
@@ -90,15 +93,52 @@ export class ProjectsService {
             cityId: true, // ← скалярное поле (boolean флаг)
           },
         },
+        // выбранный исполнитель (после принятия назначения), иначе null
+        responsibleContractor: {
+          select: {
+            id: true,
+            companyName: true,
+            user: { select: PUBLIC_USER_SELECT },
+          },
+        },
       },
     });
     if (!project) throw new NotFoundException('Project not found');
     return project;
   }
+  /**
+   * Удаление проекта владельцем (право проверяет ProjectOwnerGuard на маршруте).
+   * Вложения удаляются каскадом. Проект с перепиской удалить нельзя: связь
+   * Conversation → Project без каскада, и переписка исполнителя не должна
+   * пропадать молча. Такой проект клиент убирает в архив.
+   */
   async remove(id: string) {
-    // каскад удалит вложения, если в схеме onDelete: Cascade
-    await this.ensureProject(id);
-    await this.prisma.project.delete({ where: { id } });
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: { id: true, status: true },
+    });
+    if (!project) throw new NotFoundException('Project not found');
+
+    if (project.status === ProjectStatus.IN_PROGRESS) {
+      throw new ConflictException(
+        'Проект в работе. Сначала завершите его или расторгните сотрудничество с исполнителем',
+      );
+    }
+
+    try {
+      await this.prisma.project.delete({ where: { id } });
+    } catch (e) {
+      if (
+        e instanceof Prisma.PrismaClientKnownRequestError &&
+        e.code === PrismaCodes.FOREIGN_KEY_VIOLATION
+      ) {
+        // раньше здесь был необработанный 500
+        throw new ConflictException(
+          'По проекту есть переписка с исполнителями, удалить его нельзя. Уберите проект в черновики',
+        );
+      }
+      throw e;
+    }
     return { ok: true };
   }
 
@@ -171,18 +211,31 @@ export class ProjectsService {
     return { ...att, url: publicUrl };
   }
 
+  /**
+   * Переходы, которые владелец делает вручную (PATCH /projects/:id/status).
+   *
+   * В IN_PROGRESS вручную попасть нельзя: туда проект переводит только
+   * принятие назначения исполнителем (AssignmentsService.accept).
+   * Из IN_PROGRESS вручную можно только завершить проект. Вернуть его
+   * в OPEN можно расторжением назначения (AssignmentsService.release).
+   */
   private isTransitionAllowed(from: ProjectStatus, to: ProjectStatus): boolean {
     const allowed: Record<ProjectStatus, ProjectStatus[]> = {
-      [ProjectStatus.DRAFT]:    [ProjectStatus.OPEN, ProjectStatus.ARCHIVED],
-      [ProjectStatus.OPEN]:     [ProjectStatus.IN_TALK, ProjectStatus.CLOSED, ProjectStatus.ARCHIVED],
-      [ProjectStatus.IN_TALK]:  [ProjectStatus.CLOSED, ProjectStatus.ARCHIVED],
-      [ProjectStatus.CLOSED]:   [ProjectStatus.ARCHIVED],
-      [ProjectStatus.ARCHIVED]: [ProjectStatus.OPEN],
+      [ProjectStatus.DRAFT]:       [ProjectStatus.OPEN, ProjectStatus.ARCHIVED],
+      [ProjectStatus.OPEN]:        [ProjectStatus.IN_TALK, ProjectStatus.CLOSED, ProjectStatus.ARCHIVED],
+      [ProjectStatus.IN_TALK]:     [ProjectStatus.CLOSED, ProjectStatus.ARCHIVED],
+      [ProjectStatus.IN_PROGRESS]: [ProjectStatus.CLOSED],
+      [ProjectStatus.CLOSED]:      [ProjectStatus.ARCHIVED],
+      [ProjectStatus.ARCHIVED]:    [ProjectStatus.OPEN],
     };
 
     return allowed[from]?.includes(to) ?? false;
   }
 
+  /**
+   * Смена статуса проекта владельцем. Право проверяет ProjectOwnerGuard
+   * на маршруте; сам метод вызывающего не проверяет.
+   */
   async changeStatus(
     projectId: string,
     newStatus: ProjectStatus,
@@ -190,37 +243,66 @@ export class ProjectsService {
   ) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
-      include: { responsibleContractor: true },
+      select: { id: true, status: true, responsibleContractorId: true },
     });
 
     if (!project) throw new NotFoundException('Project not found');
 
-    if (project.status === newStatus) return project;
+    const from = project.status;
+    if (from === newStatus) {
+      return this.prisma.project.findUnique({ where: { id: projectId } });
+    }
 
-    if (!this.isTransitionAllowed(project.status as ProjectStatus, newStatus)) {
+    if (!this.isTransitionAllowed(from, newStatus)) {
       throw new BadRequestException(
-        `Переход из ${project.status} в ${newStatus} не разрешён`,
+        `Переход из ${from} в ${newStatus} не разрешён`,
       );
     }
 
-    // Обновляем проект
-    const updated = await this.prisma.project.update({
-      where: { id: projectId },
-      data: { status: newStatus },
-    });
+    // Проект снова открыт для поиска исполнителя: прежний исполнитель снимается.
+    // В истории статусов он остаётся (contractorId ниже).
+    const reopening = newStatus === ProjectStatus.OPEN;
 
-    // Пишем историю
-    await this.prisma.projectStatusHistory.create({
-      data: {
-        projectId: project.id,
-        from: project.status as ProjectStatus,
-        to: newStatus,
-        changedById: currentUserId,
-        contractorId: project.responsibleContractorId ?? null,
-      },
-    });
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.project.update({
+        where: { id: projectId },
+        data: {
+          status: newStatus,
+          ...(reopening ? { responsibleContractorId: null } : {}),
+        },
+      });
 
-    return updated;
+      await tx.projectStatusHistory.create({
+        data: {
+          projectId: project.id,
+          from,
+          to: newStatus,
+          changedById: currentUserId,
+          contractorId: project.responsibleContractorId ?? null,
+        },
+      });
+
+      if (from === ProjectStatus.IN_PROGRESS && newStatus === ProjectStatus.CLOSED) {
+        // Работа завершена: назначение перестаёт быть активным, но исполнитель
+        // остаётся записан в проекте — по нему проверяется право на отзыв.
+        await tx.projectAssignment.updateMany({
+          where: { projectId, status: AssignmentStatus.ACCEPTED },
+          data: { status: AssignmentStatus.COMPLETED, activeFor: null },
+        });
+      } else if (newStatus === ProjectStatus.CLOSED || newStatus === ProjectStatus.ARCHIVED) {
+        // Проект закрыт или скрыт, пока предложение ждало ответа: оно неактуально.
+        await tx.projectAssignment.updateMany({
+          where: { projectId, status: AssignmentStatus.PENDING },
+          data: {
+            status: AssignmentStatus.CANCELLED,
+            activeFor: null,
+            decidedAt: new Date(),
+          },
+        });
+      }
+
+      return updated;
+    });
   }
 
   // ProjectsService.listAttachments
@@ -305,8 +387,9 @@ export class ProjectsService {
     if (params.status) {
       where.status = params.status as any;
     } else if (!mine) {
-      // В публичном листинге черновики не показываем — только владелец видит свои DRAFT
-      where.status = { not: ProjectStatus.DRAFT };
+      // В публичном листинге не показываем черновики (их видит только владелец)
+      // и проекты в работе: по ним исполнитель уже выбран.
+      where.status = { notIn: [ProjectStatus.DRAFT, ProjectStatus.IN_PROGRESS] };
     }
 
     // новый справочник городов

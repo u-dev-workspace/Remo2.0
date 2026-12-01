@@ -2,6 +2,8 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationType, NotificationStatus } from '@prisma/client';
 import { AlertDecision } from './dto/respond-alert.dto';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { ALERT_RESPONDING_EVENT, AlertRespondingEvent } from './notification.events';
 
 export type InfoOptions = {
   title?: string;
@@ -17,7 +19,10 @@ export type AlertOptions = {
 
 @Injectable()
 export class NotificationsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly events: EventEmitter2,
+  ) {}
 
   /**
    * Простое информационное уведомление (info)
@@ -58,7 +63,6 @@ export class NotificationsService {
    */
   async getForUser(userId: string, onlyUnread = false) {
 
-    // this.createInfo(userId, {title: "test", data: null, message: "соси дура, член мне"})
     return this.prisma.notification.findMany({
       where: {
         userId,
@@ -117,6 +121,11 @@ export class NotificationsService {
       throw new BadRequestException('Alert already handled');
     }
 
+    // Сначала даём модулю-владельцу алерта выполнить действие.
+    // Если он бросит исключение, статус уведомления не меняем.
+    const event: AlertRespondingEvent = { notification: notif, userId, decision };
+    await this.events.emitAsync(ALERT_RESPONDING_EVENT, event);
+
     const status =
       decision === AlertDecision.ACCEPT
         ? NotificationStatus.ACCEPTED
@@ -128,6 +137,24 @@ export class NotificationsService {
         status,
         readAt: new Date(),
       },
+    });
+  }
+
+  /**
+   * Закрыть алерт без участия пользователя: действие по нему уже выполнено
+   * другим путём или алерт потерял смысл. Уже обработанный алерт не трогает.
+   */
+  async closeAlert(
+    notificationId: string,
+    status: 'ACCEPTED' | 'REJECTED',
+  ) {
+    await this.prisma.notification.updateMany({
+      where: {
+        id: notificationId,
+        type: NotificationType.ALERT,
+        status: NotificationStatus.PENDING,
+      },
+      data: { status, readAt: new Date() },
     });
   }
 }

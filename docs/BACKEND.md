@@ -235,7 +235,31 @@
 |-------|------|------|---------|
 | GET | `/notification` | ✅ | Уведомления (опция: onlyUnread) |
 | PATCH | `/notification/:id/read` | ✅ | Отметить как прочитанное |
-| POST | `/notification/:id/respond` | ✅ | Ответить на алерт (accept/reject) |
+| POST | `/notification/:id/respond` | ✅ | Ответить на алерт. Тело: `{ "decision": "ACCEPT" \| "REJECT" }`, только в верхнем регистре |
+
+Перед сменой статуса алерта сервис бросает событие `notification.alert.responding` (`src/notifications/notification.events.ts`). Модуль, создавший алерт, выполняет по нему действие; если он бросает исключение, алерт остаётся необработанным. Так «Принять» в алерте `ASSIGNMENT_OFFER` принимает назначение исполнителя.
+
+### Assignments — `/api/v1/assignments`
+
+Выбор исполнителя по проекту. Клиент предлагает исполнителю, с которым у него есть переписка по проекту; исполнитель принимает или отклоняет. Активное назначение (`PENDING` или `ACCEPTED`) на проект может быть одно: это гарантирует уникальное поле `ProjectAssignment.activeFor`.
+
+| Метод | Путь | Auth | Кто | Описание |
+|-------|------|------|-----|---------|
+| GET | `/api/v1/assignments?projectId=` | ✅ | участники | Клиент проекта видит все назначения, исполнитель только свои |
+| GET | `/api/v1/assignments/:id` | ✅ | участники | Одно назначение |
+| POST | `/api/v1/assignments` | ✅ | клиент проекта | Предложить: `{ projectId, contractorId }`. Проект должен быть `OPEN` или `IN_TALK` |
+| POST | `/api/v1/assignments/:id/accept` | ✅ | исполнитель | Принять: проект → `IN_PROGRESS`, в проект записывается `responsibleContractorId` |
+| POST | `/api/v1/assignments/:id/decline` | ✅ | исполнитель | Отклонить |
+| POST | `/api/v1/assignments/:id/cancel` | ✅ | клиент проекта | Отозвать, пока нет ответа |
+| POST | `/api/v1/assignments/:id/release` | ✅ | любая сторона | Расторгнуть после принятия: проект → `OPEN`. Тело: `{ reason? }` |
+
+Статусы назначения: `PENDING`, `ACCEPTED`, `DECLINED`, `CANCELLED`, `RELEASED`, `COMPLETED` (проект завершён с этим исполнителем).
+
+Правила статуса проекта, связанные с назначением:
+- В `IN_PROGRESS` проект попадает только через принятие назначения. Вручную (`PATCH /projects/:id/status`) туда перейти нельзя.
+- Из `IN_PROGRESS` вручную можно только в `CLOSED`. Назначение при этом становится `COMPLETED`, исполнитель остаётся записан в проекте.
+- Проекты `IN_PROGRESS` не показываются в публичных списках и поиске.
+- Отзыв может оставить только клиент проекта и только выбранному исполнителю. Если исполнитель не выбран, достаточно переписки по проекту.
 
 ### Recommendations — `/recommendations`
 
@@ -300,7 +324,8 @@
 | Enum | Значения |
 |------|---------|
 | `UserRole` | CLIENT, CONTRACTOR, ADMIN, BUSINESS |
-| `ProjectStatus` | OPEN, IN_TALK, CLOSED, ARCHIVED |
+| `ProjectStatus` | DRAFT, OPEN, IN_TALK, IN_PROGRESS, CLOSED, ARCHIVED |
+| `AssignmentStatus` | PENDING, ACCEPTED, DECLINED, CANCELLED, RELEASED, COMPLETED |
 | `Plan` | FREE, PRO |
 | `CompanyPurpose` | LOGISTICS, SERVICES, GOODS |
 | `CompanyRole` | HEAD, MANAGEMENT, EMPLOYEE |
@@ -591,9 +616,16 @@ yarn db:seed
 
 | Guard | Применение | Описание |
 |-------|-----------|---------|
-| `JwtGuard` | Большинство эндпоинтов | Проверка JWT access token |
-| `ProjectOwnerGuard` | Мутации проекта | Проверка владельца или ADMIN роли |
-| `ThrottlerGuard` | Глобально | 750 req / 60 сек |
+| `JwtGuard` | Большинство эндпоинтов | Проверка JWT access token. В `req.user` кладёт `{ id, role }` (поле называется `id`, не `userId`) |
+| `ProjectOwnerGuard` | Удаление проекта, смена статуса, вложения, обложка, файлы, витрина проекта | Владелец проекта или ADMIN. Ставится после `JwtGuard` |
+| `ContractorSelfGuard` | Витрина исполнителя | Сам исполнитель или ADMIN |
+| `RolesGuard` + `@Roles(...)` | Изменение категорий и услуг, `GET /api/v1/uploads/test` | Роль из JWT. Ставится после `JwtGuard` |
+| `ThrottlerGuard` | Глобально | Задано `ttl: 60, limit: 750`, но `ttl` в `@nestjs/throttler` 6 измеряется в миллисекундах, поэтому лимит фактически не действует |
+
+Правила для нового кода:
+- Пользователя другим пользователям отдавать только через `PUBLIC_USER_SELECT` из `src/common/selects.ts`. `include: { user: true }` отдаёт `passwordHash`, email и телефон.
+- DTO писать на class-validator. DTO на zod (`createZodDto`) не валидируются: `ZodValidationPipe` в проекте не подключён.
+- Сквозная проверка доступа и назначений на локальном API: `node scripts/smoke-foundation.mjs`.
 
 ### Публичные эндпоинты (без JWT)
 

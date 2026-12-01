@@ -27,6 +27,18 @@ export class ShowcaseService {
       throw new BadRequestException('Positions must be unique');
     }
 
+    // вложения должны принадлежать этому проекту (как и в витрине исполнителя)
+    const ids = dto.items.map(i => i.attachmentId);
+    const found = await this.prisma.attachment.findMany({
+      where: { id: { in: ids }, projectId },
+      select: { id: true },
+    });
+    if (found.length !== new Set(ids).size) {
+      throw new BadRequestException(
+        'Some attachmentIds do not exist or do not belong to this project',
+      );
+    }
+
     const toCreate = dto.items.map(i => ({
       projectId,
       attachmentId: i.attachmentId,

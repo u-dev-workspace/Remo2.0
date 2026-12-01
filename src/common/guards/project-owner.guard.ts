@@ -1,22 +1,39 @@
-import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
+import {
+  CanActivate,
+  ExecutionContext,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 
+/**
+ * Пропускает только владельца проекта (Project.clientId) и ADMIN.
+ * Ставить после JwtGuard. Id проекта берётся из параметра маршрута
+ * `:projectId` или `:id`.
+ */
 @Injectable()
 export class ProjectOwnerGuard implements CanActivate {
-    constructor(private prisma: PrismaService) {}
-    async canActivate(ctx: ExecutionContext) {
-        const req = ctx.switchToHttp().getRequest<any>();
-        const user = req.user;
-        if (!user) throw new ForbiddenException('Unauthorized');
+  constructor(private prisma: PrismaService) {}
 
-        const projectId = req.params.projectId ?? req.body.projectId ?? req.params.id; // nosemgrep: nestjs-raw-req-body
-        if (!projectId) throw new ForbiddenException('Project id missing');
+  async canActivate(ctx: ExecutionContext) {
+    const req = ctx.switchToHttp().getRequest<any>();
+    const user = req.user;
+    if (!user?.id) throw new ForbiddenException('Unauthorized');
 
-        if (user.role === 'ADMIN') return true;
+    const projectId: string | undefined = req.params?.projectId ?? req.params?.id;
+    if (!projectId) throw new ForbiddenException('Project id missing');
 
-        const project = await this.prisma.project.findUnique({ where: { id: projectId }, select: { clientId: true } });
-        if (!project) throw new ForbiddenException('Project not found');
-        if (project.clientId !== user.userId) throw new ForbiddenException('Not a project owner');
-        return true;
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { clientId: true },
+    });
+    if (!project) throw new NotFoundException('Project not found');
+
+    if (user.role === 'ADMIN') return true;
+    if (project.clientId !== user.id) {
+      throw new ForbiddenException('You are not the owner of this project');
     }
+    return true;
+  }
 }

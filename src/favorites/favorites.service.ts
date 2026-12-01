@@ -362,7 +362,7 @@ export class FavoritesService {
     if (useCursor) {
       const exists = await this.prisma.favoriteContractor.findUnique({
         where: { id: useCursor },
-        select: { id: true, contractor:{select: { user: true }} },
+        select: { id: true },
       });
       if (!exists) {
         useCursor = undefined;

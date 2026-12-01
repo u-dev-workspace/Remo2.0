@@ -1,135 +1,153 @@
+import { validate } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
 import {
-  RegisterSchema,
-  LoginSchema,
-  RefreshTokenSchema,
-  ValidateTokenSchema,
-  NameSchema,
+  RegisterDto,
+  LoginDto,
+  RefreshTokenDto,
+  ValidateTokenDto,
+  NameDto,
 } from './dto';
 
-describe('RegisterSchema (Zod)', () => {
+type Ctor<T> = new () => T;
+
+async function errorsFor<T extends object>(cls: Ctor<T>, plain: object) {
+  return validate(plainToInstance(cls, plain));
+}
+
+function hasError(errors: { property: string }[], property: string) {
+  return errors.some((e) => e.property === property);
+}
+
+describe('RegisterDto', () => {
   const valid = {
     email: 'user@example.com',
     password: 'strongpass1',
     name: 'Иван',
-    city: 'Алматы',
+    cityId: 'city_1',
   };
 
-  it('принимает корректные данные', () => {
-    const result = RegisterSchema.safeParse(valid);
-    expect(result.success).toBe(true);
+  it('принимает корректные данные', async () => {
+    expect(await errorsFor(RegisterDto, valid)).toHaveLength(0);
   });
 
-  it('role по умолчанию CLIENT', () => {
-    const result = RegisterSchema.safeParse(valid);
-    expect(result.success && result.data.role).toBe('CLIENT');
+  it('role необязателен', async () => {
+    expect(hasError(await errorsFor(RegisterDto, valid), 'role')).toBe(false);
   });
 
-  it('принимает role = CONTRACTOR', () => {
-    const result = RegisterSchema.safeParse({ ...valid, role: 'CONTRACTOR' });
-    expect(result.success).toBe(true);
+  it('принимает role = CLIENT и CONTRACTOR', async () => {
+    for (const role of ['CLIENT', 'CONTRACTOR']) {
+      expect(await errorsFor(RegisterDto, { ...valid, role })).toHaveLength(0);
+    }
   });
 
-  it('отклоняет невалидный email', () => {
-    const result = RegisterSchema.safeParse({ ...valid, email: 'not-email' });
-    expect(result.success).toBe(false);
+  it('отклоняет role = ADMIN', async () => {
+    const errors = await errorsFor(RegisterDto, { ...valid, role: 'ADMIN' });
+    expect(hasError(errors, 'role')).toBe(true);
   });
 
-  it('отклоняет password короче 8 символов', () => {
-    const result = RegisterSchema.safeParse({ ...valid, password: 'short' });
-    expect(result.success).toBe(false);
+  it('отклоняет role = BUSINESS', async () => {
+    const errors = await errorsFor(RegisterDto, { ...valid, role: 'BUSINESS' });
+    expect(hasError(errors, 'role')).toBe(true);
   });
 
-  it('отклоняет name короче 2 символов', () => {
-    const result = RegisterSchema.safeParse({ ...valid, name: 'И' });
-    expect(result.success).toBe(false);
+  it('отклоняет невалидный email', async () => {
+    const errors = await errorsFor(RegisterDto, { ...valid, email: 'not-an-email' });
+    expect(hasError(errors, 'email')).toBe(true);
   });
 
-  it('отклоняет city короче 2 символов', () => {
-    const result = RegisterSchema.safeParse({ ...valid, city: 'А' });
-    expect(result.success).toBe(false);
-  });
-
-  it('отклоняет невалидный role', () => {
-    const result = RegisterSchema.safeParse({ ...valid, role: 'ADMIN' });
-    expect(result.success).toBe(false);
-  });
-
-  it('отклоняет отсутствующий email', () => {
+  it('отклоняет отсутствующий email', async () => {
     const { email, ...rest } = valid;
-    const result = RegisterSchema.safeParse(rest);
-    expect(result.success).toBe(false);
+    expect(hasError(await errorsFor(RegisterDto, rest), 'email')).toBe(true);
+  });
+
+  it('принимает password из 6 символов (минимум мобильного приложения)', async () => {
+    const errors = await errorsFor(RegisterDto, { ...valid, password: '123456' });
+    expect(hasError(errors, 'password')).toBe(false);
+  });
+
+  it('отклоняет password короче 6 символов', async () => {
+    const errors = await errorsFor(RegisterDto, { ...valid, password: '12345' });
+    expect(hasError(errors, 'password')).toBe(true);
+  });
+
+  it('отклоняет name короче 2 символов', async () => {
+    const errors = await errorsFor(RegisterDto, { ...valid, name: 'И' });
+    expect(hasError(errors, 'name')).toBe(true);
+  });
+
+  it('принимает и cityId, и прежнее поле city, и их отсутствие', async () => {
+    const { cityId, ...noCity } = valid;
+    expect(await errorsFor(RegisterDto, noCity)).toHaveLength(0);
+    expect(await errorsFor(RegisterDto, { ...noCity, city: 'city_1' })).toHaveLength(0);
+  });
+
+  it('отклоняет cityId не строкой', async () => {
+    const errors = await errorsFor(RegisterDto, { ...valid, cityId: 42 });
+    expect(hasError(errors, 'cityId')).toBe(true);
   });
 });
 
-describe('LoginSchema (Zod)', () => {
-  const valid = {
-    email: 'user@example.com',
-    password: 'strongpass1',
-  };
+describe('LoginDto', () => {
+  const valid = { email: 'user@example.com', password: 'strongpass1' };
 
-  it('принимает корректные данные', () => {
-    const result = LoginSchema.safeParse(valid);
-    expect(result.success).toBe(true);
+  it('принимает корректные данные', async () => {
+    expect(await errorsFor(LoginDto, valid)).toHaveLength(0);
   });
 
-  it('отклоняет невалидный email', () => {
-    const result = LoginSchema.safeParse({ ...valid, email: 'bad' });
-    expect(result.success).toBe(false);
+  it('не ограничивает длину пароля (старые учётки должны входить)', async () => {
+    expect(await errorsFor(LoginDto, { ...valid, password: '123' })).toHaveLength(0);
   });
 
-  it('отклоняет password короче 8 символов', () => {
-    const result = LoginSchema.safeParse({ ...valid, password: '1234567' });
-    expect(result.success).toBe(false);
+  it('отклоняет пустой и отсутствующий password', async () => {
+    expect(hasError(await errorsFor(LoginDto, { ...valid, password: '' }), 'password')).toBe(true);
+    expect(hasError(await errorsFor(LoginDto, { email: valid.email }), 'password')).toBe(true);
   });
 
-  it('отклоняет отсутствующий password', () => {
-    const result = LoginSchema.safeParse({ email: valid.email });
-    expect(result.success).toBe(false);
+  it('отклоняет отсутствующий email', async () => {
+    expect(hasError(await errorsFor(LoginDto, { password: valid.password }), 'email')).toBe(true);
   });
 });
 
-describe('RefreshTokenSchema (Zod)', () => {
-  it('принимает токен длиннее 10 символов', () => {
-    const result = RefreshTokenSchema.safeParse({ refreshToken: 'a'.repeat(11) });
-    expect(result.success).toBe(true);
+describe('RefreshTokenDto', () => {
+  it('принимает токен длиннее 10 символов', async () => {
+    expect(await errorsFor(RefreshTokenDto, { refreshToken: 'a'.repeat(20) })).toHaveLength(0);
   });
 
-  it('отклоняет токен короче 10 символов', () => {
-    const result = RefreshTokenSchema.safeParse({ refreshToken: 'short' });
-    expect(result.success).toBe(false);
+  it('отклоняет токен короче 10 символов', async () => {
+    const errors = await errorsFor(RefreshTokenDto, { refreshToken: 'short' });
+    expect(hasError(errors, 'refreshToken')).toBe(true);
   });
 
-  it('отклоняет отсутствующий refreshToken', () => {
-    const result = RefreshTokenSchema.safeParse({});
-    expect(result.success).toBe(false);
+  it('отклоняет отсутствующий refreshToken', async () => {
+    expect(hasError(await errorsFor(RefreshTokenDto, {}), 'refreshToken')).toBe(true);
   });
 });
 
-describe('ValidateTokenSchema (Zod)', () => {
-  it('принимает токен длиннее 10 символов', () => {
-    const result = ValidateTokenSchema.safeParse({ accessToken: 'a'.repeat(11) });
-    expect(result.success).toBe(true);
+describe('ValidateTokenDto', () => {
+  it('принимает токен длиннее 10 символов', async () => {
+    expect(await errorsFor(ValidateTokenDto, { accessToken: 'a'.repeat(20) })).toHaveLength(0);
   });
 
-  it('отклоняет токен короче 10 символов', () => {
-    const result = ValidateTokenSchema.safeParse({ accessToken: 'tiny' });
-    expect(result.success).toBe(false);
+  it('отклоняет токен короче 10 символов', async () => {
+    const errors = await errorsFor(ValidateTokenDto, { accessToken: 'short' });
+    expect(hasError(errors, 'accessToken')).toBe(true);
   });
 });
 
-describe('NameSchema (Zod)', () => {
-  it('принимает корректное имя', () => {
-    const result = NameSchema.safeParse({ name: 'Иван' });
-    expect(result.success).toBe(true);
+describe('NameDto', () => {
+  it('принимает корректное имя', async () => {
+    expect(await errorsFor(NameDto, { name: 'Иван' })).toHaveLength(0);
   });
 
-  it('отклоняет отсутствующий name', () => {
-    const result = NameSchema.safeParse({});
-    expect(result.success).toBe(false);
+  it('принимает запрос без name (фронты шлют сюда { cityId })', async () => {
+    expect(await errorsFor(NameDto, { cityId: 'city_1' })).toHaveLength(0);
   });
 
-  it('отклоняет name не строкой', () => {
-    const result = NameSchema.safeParse({ name: 123 });
-    expect(result.success).toBe(false);
+  it('отклоняет name не строкой', async () => {
+    expect(hasError(await errorsFor(NameDto, { name: 123 }), 'name')).toBe(true);
+  });
+
+  it('отклоняет пустое имя', async () => {
+    expect(hasError(await errorsFor(NameDto, { name: '' }), 'name')).toBe(true);
   });
 });

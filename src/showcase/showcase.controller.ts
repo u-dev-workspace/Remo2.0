@@ -29,6 +29,8 @@ import {
   ShowcaseListOut,
 } from './dto/showcase.dto';
 import { JwtGuard } from '../common/guards/jwt.guard';
+import { ProjectOwnerGuard } from '../common/guards/project-owner.guard';
+import { ContractorSelfGuard } from '../common/guards/contractor-self.guard';
 
 @ApiTags('Showcase')
 @Controller('ShowCases')
@@ -54,6 +56,7 @@ export class ShowcaseController {
     return this.service.getProjectShowcase(projectId);
   }
 
+  @UseGuards(ProjectOwnerGuard)
   @Post('projects/:projectId/showcase')
   @ApiOperation({ summary: 'Полностью заменить витрину проекта (1..3 позиций)' })
   @ApiParam({ name: 'projectId', description: 'ID проекта', example: 'prj_123' })
@@ -89,6 +92,7 @@ export class ShowcaseController {
     return this.service.setProjectShowcase(projectId, dto);
   }
 
+  @UseGuards(ProjectOwnerGuard)
   @Patch('projects/:projectId/showcase/reorder')
   @ApiOperation({ summary: 'Переупорядочить витрину проекта (drag&drop)' })
   @ApiParam({ name: 'projectId', description: 'ID проекта', example: 'prj_123' })
@@ -109,6 +113,7 @@ export class ShowcaseController {
     return this.service.reorderProjectShowcase(projectId, dto);
   }
 
+  @UseGuards(ProjectOwnerGuard)
   @Delete('projects/:projectId/showcase/:attachmentId')
   @ApiOperation({ summary: 'Удалить картинку из витрины проекта' })
   @ApiParam({ name: 'projectId', example: 'prj_123' })
@@ -137,6 +142,7 @@ export class ShowcaseController {
     return this.service.getContractorShowcase(contractorId);
   }
 
+  @UseGuards(ContractorSelfGuard)
   @Post('contractors/:contractorId/showcase')
   @ApiOperation({ summary: 'Полностью заменить витрину исполнителя (1..3 позиций)' })
   @ApiParam({ name: 'contractorId', example: 'ctr_123' })
@@ -172,6 +178,7 @@ export class ShowcaseController {
     return this.service.setContractorShowcase(contractorId, dto);
   }
 
+  @UseGuards(ContractorSelfGuard)
   @Patch('contractors/:contractorId/showcase/reorder')
   @ApiOperation({ summary: 'Переупорядочить витрину исполнителя (drag&drop)' })
   @ApiParam({ name: 'contractorId', example: 'ctr_123' })
@@ -195,6 +202,7 @@ export class ShowcaseController {
     return this.service.reorderContractorShowcase(contractorId, dto);
   }
 
+  @UseGuards(ContractorSelfGuard)
   @Delete('contractors/:contractorId/showcase/:attachmentId')
   @ApiOperation({ summary: 'Удалить картинку из витрины исполнителя' })
   @ApiParam({ name: 'contractorId', example: 'ctr_123' })

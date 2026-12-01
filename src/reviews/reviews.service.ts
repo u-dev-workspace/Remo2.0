@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Logger,
@@ -22,6 +23,55 @@ export class ReviewsService {
 
 
   /**
+   * Кто может оставить отзыв исполнителю по проекту:
+   *  - только клиент этого проекта;
+   *  - если по проекту выбран исполнитель, то только ему;
+   *  - если исполнитель не выбран (заказы до появления назначений),
+   *    достаточно переписки клиента с этим исполнителем по проекту.
+   */
+  async assertCanReview(userId: string, contractorId: string, projectId: string) {
+    const [contractor, project] = await Promise.all([
+      this.prisma.contractor.findUnique({
+        where: { id: contractorId },
+        select: { id: true },
+      }),
+      this.prisma.project.findUnique({
+        where: { id: projectId },
+        select: { id: true, clientId: true, responsibleContractorId: true },
+      }),
+    ]);
+
+    if (!contractor) {
+      throw new NotFoundException('Contractor not found');
+    }
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+    if (project.clientId !== userId) {
+      throw new ForbiddenException('Отзыв может оставить только клиент этого проекта');
+    }
+
+    if (project.responsibleContractorId) {
+      if (project.responsibleContractorId !== contractorId) {
+        throw new ForbiddenException('Отзыв можно оставить только исполнителю этого проекта');
+      }
+      return;
+    }
+
+    const conversation = await this.prisma.conversation.findUnique({
+      where: {
+        projectId_clientId_contractorId: { projectId, clientId: userId, contractorId },
+      },
+      select: { id: true },
+    });
+    if (!conversation) {
+      throw new ForbiddenException(
+        'Отзыв можно оставить исполнителю, с которым вы общались по этому проекту',
+      );
+    }
+  }
+
+  /**
    * Создание отзыва.
    * Сразу ставим статус PENDING и через 15 секунд пытаемся опубликовать.
    */
@@ -32,17 +82,7 @@ export class ReviewsService {
   ) {
     const { contractorId, projectId, text, rating } = dto;
 
-    const [contractor, project] = await Promise.all([
-      this.prisma.contractor.findUnique({ where: { id: contractorId } }),
-      this.prisma.project.findUnique({ where: { id: projectId } }),
-    ]);
-
-    if (!contractor) {
-      throw new NotFoundException('Contractor not found');
-    }
-    if (!project) {
-      throw new NotFoundException('Project not found');
-    }
+    await this.assertCanReview(userId, contractorId, projectId);
 
     const review = await this.prisma.review.create({
       data: {

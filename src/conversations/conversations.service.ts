@@ -12,6 +12,7 @@ import { Conversation, Message, Prisma } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ListConversationsQueryDto } from './dto/ListConversationsQueryDto';
 import { MinioService } from '../minio/minio.service';
+import { PUBLIC_USER_SELECT } from '../common/selects';
 type ListConversationsParams = {
     role?: 'client' | 'contractor';
     take?: number;
@@ -286,8 +287,10 @@ export class ConversationsService {
                 take: limit,
                 include: {
                     project: true,
-                    contractor: { include: { user: true } },
-                    client: true,
+                    // Только публичные поля пользователя: `user: true` и `client: true`
+                    // отдавали собеседнику passwordHash, email и телефон.
+                    contractor: { include: { user: { select: PUBLIC_USER_SELECT } } },
+                    client: { select: PUBLIC_USER_SELECT },
                     _count: { select: { messages: true } },
                 },
             }),
