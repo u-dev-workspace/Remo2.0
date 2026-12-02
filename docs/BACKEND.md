@@ -74,7 +74,10 @@
 - Провайдер: `MinioService` (из `MinioModule`)
 - Конфигурация через `.env`: `MINIO_ENDPOINT`, `MINIO_PORT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET`
 - Функции: загрузка файлов, генерация presigned URL, удаление
-- Используется в: Projects, ContractorAttachments, Company, User (аватары), Conversations
+- Используется в: Projects, ContractorAttachments, Company, User (аватары), Conversations, Works
+- Два бакета. Основной (`MINIO_BUCKET`, по умолчанию `remo`) отдаётся публично через `GET /files/*`. Приватный (`MINIO_PRIVATE_BUCKET`, по умолчанию `remo-private`) хранит файлы ведения работ: они отдаются только временными ссылками (`getPresignedUrl` с параметром `bucket`). Оба бакета создаются при старте.
+- Временная ссылка ведёт на адрес из `MINIO_ENDPOINT`, `MINIO_PORT`, `MINIO_USE_SSL`, и подпись привязана к этому адресу. Он должен открываться из браузера, иначе приватные файлы не загрузятся.
+- `GET /files/*` нормализует ключ и отвечает 404 на приватный префикс `works/` и на пути с `.`, `..` и пустыми сегментами (`src/common/storage/public-object-key.ts`).
 
 ### JWT Авторизация
 - Модуль: `@nestjs/jwt` + `passport-jwt`
@@ -260,6 +263,60 @@
 - Из `IN_PROGRESS` вручную можно только в `CLOSED`. Назначение при этом становится `COMPLETED`, исполнитель остаётся записан в проекте.
 - Проекты `IN_PROGRESS` не показываются в публичных списках и поиске.
 - Отзыв может оставить только клиент проекта и только выбранному исполнителю. Если исполнитель не выбран, достаточно переписки по проекту.
+
+В ответах назначения есть поле `work: { id } | null`: создано ли по нему ведение работ.
+
+### Works — `/api/v1/works`
+
+Ведение работ («Проект ремонта»): приватное пространство клиента и исполнителя с этапами, сроками, фотоотчётами и лентой событий. Модуль `src/works/`. Создаётся из принятого назначения, по одному на назначение. Данные заказа не дублируются: `Work` ссылается на `Project` и `ProjectAssignment`.
+
+**Доступ.** Участников двое: клиент заказа (`Project.clientId`) и исполнитель назначения (`Work.assignment.contractor.userId`). Поле `Project.responsibleContractorId` для доступа не используется: после смены исполнителя оно указывает на другого. Роль `ADMIN` доступа не даёт. Права участников равные; удалить отчёт может только его автор. Проверка в `WorkAccessService`.
+
+**Состояние** не хранится, а выводится из статуса назначения (поле `state` в ответах):
+
+| Назначение | `state` | Можно менять |
+|---|---|---|
+| `ACCEPTED` | `ACTIVE` | да |
+| `COMPLETED` | `COMPLETED` | нет |
+| любой другой | `TERMINATED` | нет |
+
+Отказы: 401 без входа, 404 если ведения (этапа, задачи, отчёта) нет в этом ведении, 403 постороннему, 409 при изменении ведения только для чтения.
+
+| Метод | Путь | Описание |
+|-------|------|---------|
+| POST | `/api/v1/works` | Создать: `{ assignmentId, address, plannedStartAt?, plannedEndAt?, agreedAmount?, useServiceTemplate? }`. Назначение должно быть `ACCEPTED`. По умолчанию этапы создаются из услуг заказа. Повторное создание → 409 |
+| GET | `/api/v1/works?projectId=` | Мои объекты (как клиент или как исполнитель): прогресс, просрочка, состояние |
+| GET | `/api/v1/works/:id` | Ведение целиком: паспорт, заказ, назначение, участники, `state`, `canWrite`, `viewerRole`, `today`, этапы с задачами, прогресс |
+| PATCH | `/api/v1/works/:id` | Адрес, плановые даты, сумма. `null` очищает дату или сумму |
+| POST | `/api/v1/works/:id/stages` | Добавить этап: `{ title, plannedStartAt?, plannedEndAt? }` |
+| PATCH | `/api/v1/works/:id/stages/:stageId` | Название и плановые даты |
+| POST | `/api/v1/works/:id/stages/:stageId/status` | Статус этапа: `{ status }`. Фактические даты ставятся автоматически |
+| PUT | `/api/v1/works/:id/stages/order` | Порядок: `{ stageIds }`, все этапы ведения |
+| DELETE | `/api/v1/works/:id/stages/:stageId` | Удалить этап с задачами; отчёты остаются без этапа |
+| POST | `/api/v1/works/:id/stages/:stageId/tasks` | Задача чек-листа: `{ title }` |
+| PATCH | `/api/v1/works/:id/tasks/:taskId` | `{ title?, isDone? }` |
+| DELETE | `/api/v1/works/:id/tasks/:taskId` | Удалить задачу |
+| GET | `/api/v1/works/:id/reports?stageId=&cursor=&limit=` | Фотоотчёты; у файла временная ссылка `url` и срок `urlExpiresAt` |
+| POST | `/api/v1/works/:id/reports` | Фотоотчёт, `multipart/form-data`: поля `stageId?`, `reportDate?`, `text?`, затем файлы `files` (1–10) |
+| DELETE | `/api/v1/works/:id/reports/:reportId` | Удалить свой отчёт и его файлы |
+| GET | `/api/v1/works/:id/events?cursor=&limit=` | Лента, новые сверху |
+| POST | `/api/v1/works/:id/comments` | Комментарий: `{ text }` |
+
+Ответы на изменение ведения, этапов и задач возвращают ведение целиком.
+
+**Даты.** Плановые даты и дата отчёта — календарные дни: в API строка `ГГГГ-ММ-ДД`, в базе столбец `DATE`. Перевод только через `dateOnlyToDb` и `dbToDateOnly` (`works.util.ts`). Поле DTO должно быть строкой: глобальное неявное преобразование типов превратило бы её в `Date` по местному времени и сдвинуло день.
+
+**Просрочка и прогресс** считаются при чтении. Этап просрочен, если `plannedEndAt` раньше сегодняшнего дня, а статус не `DONE`. «Сегодня» берётся в часовом поясе `APP_TIMEZONE` (по умолчанию `Asia/Almaty`). Прогресс: доля этапов в статусе `DONE`.
+
+**Статус этапа и тип события** хранятся строками, не enum базы: новые значения не требуют миграции, и реплика со старым кодом не падает на незнакомом значении. Допустимые значения: `works.constants.ts`.
+
+**Файлы.** Ключ `works/<workId>/<время>-<uuid>.<расширение>` в приватном бакете. Принимаются JPEG, PNG, WebP; тип определяется по первым байтам, расширение и `Content-Type` берутся из него же. До 20 МБ на файл, до 10 файлов. Участник проверяется до чтения тела запроса. Файл читается через `part.toBuffer()`: ручное чтение потока `@fastify/multipart` молча обрезает файл больше лимита. При любой ошибке уже загруженные объекты удаляются. Ссылка выдаётся в одном месте (`WorkReportsService.signFile`): срок 2 часа, время подписи округлено до 30 минут, чтобы ссылка не менялась при каждом запросе списка и фото бралось из кэша браузера.
+
+**Лента.** `WorkEvent` пишется на каждое изменение в той же транзакции, в `data` лежит снимок для показа (названия, «было» и «стало»). Типы: `WORK_CREATED`, `WORK_UPDATED`, `STAGE_ADDED`, `STAGE_UPDATED`, `STAGE_STATUS_CHANGED`, `STAGE_REMOVED`, `STAGES_REORDERED`, `TASK_ADDED`, `TASK_UPDATED`, `TASK_DONE`, `TASK_REOPENED`, `TASK_REMOVED`, `REPORT_ADDED`, `REPORT_REMOVED`, `COMMENT`.
+
+**Уведомления** второй стороне (`Notification.data.kind`): `WORK_CREATED`, `WORK_UPDATED`, `WORK_STAGE_STATUS`, `WORK_REPORT_ADDED`, `WORK_COMMENT`. В `data` есть `workId` и `projectId` и нет `conversationId`: по нему веб открыл бы чат. Комментарии подряд от одного автора в течение 10 минут дают одно уведомление. Сбой уведомления действие не ломает.
+
+**Метрика** `work_actions_total{action, role}`: действия и просмотры по ролям.
 
 ### Recommendations — `/recommendations`
 
@@ -524,9 +581,28 @@ role      CompanyRole default: EMPLOYEE
 isActive  Boolean     default: true
 ```
 
+#### Work и связанные модели (ведение работ)
+
+Приватные данные хода ремонта. В модель `Project` их не кладут: заказ публичен.
+
+```
+Work        projectId → Project (Restrict), assignmentId → ProjectAssignment (unique, Restrict),
+            address, plannedStartAt? DATE, plannedEndAt? DATE, agreedAmount Int? (целые тенге), createdById? → User
+WorkStage   workId → Work, title, sortOrder, status String (PLANNED | IN_PROGRESS | DONE),
+            plannedStartAt? DATE, plannedEndAt? DATE, startedAt?, completedAt?
+WorkTask    stageId → WorkStage, title, sortOrder, isDone, doneAt?, doneById? → User
+WorkReport  workId → Work, stageId? → WorkStage (SetNull), authorId? → User, reportDate DATE, text?
+WorkFile    workId → Work, reportId → WorkReport, uploadedById? → User, key (ключ MinIO), filename, mime, size, sortOrder
+WorkEvent   workId → Work, actorId? → User, type String, text?, data Json?
+```
+
+`Work` → `Project` и `Work` → `ProjectAssignment` с `Restrict`: каскад не удалил бы файлы из MinIO. Внутри ведения каскад.
+
 ### Миграции
 
-Всего **24 миграции** (октябрь 2025 — настоящее время):
+Всего **27 миграций** (октябрь 2025 — настоящее время). Последние: `20261201101233_add_project_assignments`, `20261201110706_add_works` (только новые таблицы).
+
+Начало списка:
 
 ```
 20251010 - init
@@ -539,7 +615,7 @@ isActive  Boolean     default: true
 20251101 - fix_contractor_showcase_fk
 20251102 - add_favorites
 20251103 - add_favorite_contractors
-+ ещё 14 миграций
++ ещё 17 миграций
 ```
 
 ### Команды
@@ -626,6 +702,10 @@ yarn db:seed
 - Пользователя другим пользователям отдавать только через `PUBLIC_USER_SELECT` из `src/common/selects.ts`. `include: { user: true }` отдаёт `passwordHash`, email и телефон.
 - DTO писать на class-validator. DTO на zod (`createZodDto`) не валидируются: `ZodValidationPipe` в проекте не подключён.
 - Сквозная проверка доступа и назначений на локальном API: `node scripts/smoke-foundation.mjs`.
+- Сквозная проверка ведения работ (доступ участников, приватные файлы, лента): `node scripts/smoke-works.mjs`. Нужны услуги в базе: `node_modules/.bin/tsx prisma/seed.ts`.
+- Приватные файлы класть только в приватный бакет и отдавать только временными ссылками. `getPublicUrl` и маршрут `/files/*` для них не использовать.
+- Календарные даты (без времени) хранить в `@db.Date`, в DTO держать строкой `ГГГГ-ММ-ДД` (`IsDateOnly`).
+- Логи только через `Logger`. `console.log` с ключами, токенами и паролями в тексте аргументов блокирует сборку (правило Semgrep уровня ERROR).
 
 ### Публичные эндпоинты (без JWT)
 

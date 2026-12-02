@@ -87,6 +87,15 @@ export class MetricsService implements OnModuleInit {
     registers: [this.register],
   });
 
+  readonly workActionsTotal = new client.Counter({
+    name: 'work_actions_total',
+    help: 'Actions in renovation work tracking, by participant role',
+    // action: viewed | work_created | stage_status_changed | report_added | comment_added | …
+    // role: client | contractor
+    labelNames: ['action', 'role'] as const,
+    registers: [this.register],
+  });
+
   readonly wsConnectionsActive = new client.Gauge({
     name: 'websocket_connections_active',
     help: 'Number of active WebSocket connections',

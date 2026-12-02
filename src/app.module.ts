@@ -28,6 +28,7 @@ import { CompanyModule } from './company/company.module';
 import { LoggerModule } from 'nestjs-pino';
 import { MetricsModule } from './common/metrics/metrics.module';
 import { AssignmentsModule } from './assignments/assignments.module';
+import { WorksModule } from './works/works.module';
 
 
 
@@ -56,6 +57,7 @@ import { AssignmentsModule } from './assignments/assignments.module';
         AttachmentRouterModule,
         CompanyModule,
         AssignmentsModule,
+        WorksModule,
         MetricsModule,
         EventEmitterModule.forRoot(),
         LoggerModule.forRoot({

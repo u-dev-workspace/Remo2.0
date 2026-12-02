@@ -96,6 +96,13 @@ model User {
   CompanyEmployee      CompanyEmployee[]
   Company              Company[]
   proposedAssignments  ProjectAssignment[]    @relation("AssignmentProposedBy")
+
+  // ведение работ (приватно, см. модель Work)
+  worksCreated      Work[]       @relation("WorkCreatedBy")
+  workTasksDone     WorkTask[]   @relation("WorkTaskDoneBy")
+  workReports       WorkReport[] @relation("WorkReportAuthor")
+  workFilesUploaded WorkFile[]   @relation("WorkFileUploadedBy")
+  workEvents        WorkEvent[]  @relation("WorkEventActor")
 }
 
 model Contractor {
@@ -291,6 +298,8 @@ model Project {
   responsibleContractor   Contractor?         @relation(fields: [responsibleContractorId], references: [id], onDelete: SetNull)
   ProjectView             ProjectView[]
   assignments             ProjectAssignment[]
+  /// Ведение работ приватно: не включать в публичные выборки заказа.
+  works                   Work[]
 
   @@index([clientId])
   @@index([propertyType])
@@ -361,10 +370,170 @@ model ProjectAssignment {
   decidedAt  DateTime? // ответ исполнителя или отзыв клиентом
   releasedAt DateTime? // расторжение после принятия
 
+  /// Ведение работ, созданное из этого назначения (не больше одного)
+  work Work?
+
   @@index([projectId, status])
   @@index([contractorId, status])
   @@index([conversationId])
   @@index([proposedById])
+}
+
+// ========= Ведение работ («Проект ремонта») =========
+// Приватные данные хода ремонта. Доступ только у клиента заказа и у
+// исполнителя назначения (см. src/works). В модель Project их не кладём:
+// заказ публичен.
+
+/// Ведение работ по принятому назначению. Данные заказа не дублируются.
+/// Состояние (идёт / завершено / расторгнуто) не хранится: оно выводится
+/// из статуса назначения при чтении.
+model Work {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Restrict, а не Cascade: каскад не удалил бы файлы из MinIO
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Restrict)
+
+  /// Одно ведение на назначение
+  assignmentId String            @unique
+  assignment   ProjectAssignment @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+
+  address        String    @db.VarChar(300) // адрес объекта
+  plannedStartAt DateTime? @db.Date
+  plannedEndAt   DateTime? @db.Date
+  agreedAmount   Int? // согласованная сумма, целые тенге
+
+  createdById String?
+  createdBy   User?   @relation("WorkCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  stages  WorkStage[]
+  reports WorkReport[]
+  files   WorkFile[]
+  events  WorkEvent[]
+
+  @@index([projectId])
+  @@index([createdById])
+}
+
+/// Этап работ. Просрочка считается при чтении: plannedEndAt в прошлом, а этап не закрыт.
+model WorkStage {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workId String
+  work   Work   @relation(fields: [workId], references: [id], onDelete: Cascade)
+
+  title     String @db.VarChar(200)
+  sortOrder Int    @default(0)
+
+  /// PLANNED | IN_PROGRESS | DONE. Строка, а не enum базы: новые значения
+  /// не требуют миграции, и старая реплика не падает на незнакомом.
+  status String @default("PLANNED") @db.VarChar(20)
+
+  plannedStartAt DateTime? @db.Date
+  plannedEndAt   DateTime? @db.Date
+  startedAt      DateTime? // факт: этап взят в работу
+  completedAt    DateTime? // факт: этап закрыт
+
+  tasks   WorkTask[]
+  reports WorkReport[]
+
+  @@index([workId, sortOrder])
+}
+
+/// Задача чек-листа внутри этапа
+model WorkTask {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  stageId String
+  stage   WorkStage @relation(fields: [stageId], references: [id], onDelete: Cascade)
+
+  title     String  @db.VarChar(200)
+  sortOrder Int     @default(0)
+  isDone    Boolean @default(false)
+
+  doneAt   DateTime?
+  doneById String?
+  doneBy   User?     @relation("WorkTaskDoneBy", fields: [doneById], references: [id], onDelete: SetNull)
+
+  @@index([stageId, sortOrder])
+  @@index([doneById])
+}
+
+/// Фотоотчёт: фотографии и текст за определённую дату, по желанию с этапом
+model WorkReport {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workId String
+  work   Work   @relation(fields: [workId], references: [id], onDelete: Cascade)
+
+  stageId String?
+  stage   WorkStage? @relation(fields: [stageId], references: [id], onDelete: SetNull)
+
+  authorId String?
+  author   User?   @relation("WorkReportAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  reportDate DateTime @db.Date // за какой день отчёт
+  text       String?  @db.Text
+
+  files WorkFile[]
+
+  @@index([workId, reportDate])
+  @@index([stageId])
+  @@index([authorId])
+}
+
+/// Файл отчёта. Лежит в приватном бакете MinIO, отдаётся только
+/// участникам по временной ссылке.
+model WorkFile {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+
+  workId String
+  work   Work   @relation(fields: [workId], references: [id], onDelete: Cascade)
+
+  reportId String
+  report   WorkReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  uploadedById String?
+  uploadedBy   User?   @relation("WorkFileUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  key       String // ключ в MinIO: works/<workId>/<время>-<uuid>.<расширение>
+  filename  String // исходное имя файла
+  mime      String @db.VarChar(100)
+  size      Int
+  sortOrder Int    @default(0)
+
+  @@index([workId])
+  @@index([reportId, sortOrder])
+  @@index([uploadedById])
+}
+
+/// Лента событий ведения: запись на каждое изменение и комментарии участников
+model WorkEvent {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+
+  workId String
+  work   Work   @relation(fields: [workId], references: [id], onDelete: Cascade)
+
+  actorId String?
+  actor   User?   @relation("WorkEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  /// Тип события (см. WORK_EVENT в src/works/works.constants.ts). Строка, не enum.
+  type String  @db.VarChar(40)
+  text String? @db.Text // текст комментария
+  data Json? // снимок для показа: id и названия, «было» и «стало»
+
+  @@index([workId, createdAt])
+  @@index([actorId])
 }
 
 model ProjectService {

@@ -46,6 +46,8 @@ const ASSIGNMENT_SELECT = {
   createdAt: true,
   decidedAt: true,
   releasedAt: true,
+  // создано ли по назначению ведение работ (src/works)
+  work: { select: { id: true } },
   contractor: {
     select: {
       id: true,

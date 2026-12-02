@@ -3,6 +3,7 @@ import { Controller, Get, Req, Res } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AttachmentRouterService } from './attachment-router.service';
 import { SkipThrottle } from '@nestjs/throttler';
+import { toPublicObjectKey } from '../common/storage/public-object-key';
 
 @Controller('files')
 export class AttachmentRouterController {
@@ -14,13 +15,14 @@ export class AttachmentRouterController {
   async serve(@Req() req: FastifyRequest, @Res() res: FastifyReply) {
     const params = (req.params || {}) as any;
 
-    // В зависимости от адаптера это может быть params['*'] или params['0']
-    const objectKey: string | undefined =
-      params['*'] ?? params['0'] ?? undefined;
-
-    // Для /files/projects/... -> objectKey === 'projects/...'
+    // В зависимости от адаптера это может быть params['*'] или params['0'].
+    // Для /files/projects/... параметр равен 'projects/...'.
+    // Маршрут публичный, поэтому приватные префиксы (файлы ведения работ)
+    // и ключи с подозрительным путём сюда не проходят: ответ тот же, что
+    // и для отсутствующего файла.
+    const objectKey = toPublicObjectKey(params['*'] ?? params['0']);
     if (!objectKey) {
-      return res.status(404).send({ message: 'File key is required' });
+      return res.status(404).send({ message: 'File not found' });
     }
 
     return this.attachmentRouter.serveObject(objectKey, res);
